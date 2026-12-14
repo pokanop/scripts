@@ -710,6 +710,9 @@ Newest entries on top, within each tool.
 
 - Discover advertised SMB/NFS servers, choose shares and bind guarded delivery folders from the terminal.
 
+### 2.6.0 — 2026-12-14
+- Add a `games` destination for console ROMs, organized by platform, with game-aware search and direct URL recognition.
+
 ### 2.5.0 — 2026-12-14
 
 - Search results wrap full titles and metadata, using a numbered list on narrower terminals.

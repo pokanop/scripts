@@ -1,6 +1,8 @@
-# 📚 medcat — Media Stack Ingest Tool · v2.5.0
+# 📚 medcat — Media Stack Ingest Tool · v2.6.0
 
 **Ingest media files into your media stack with metadata enrichment.**
+
+For a console ROM library, set the `games` destination with `medcat setup --section destinations`, then preview with `medcat ingest --dest games --dry-run ./roms`. The default layout is `{Platform}/{Title}.{ext}`: `Orbit (USA).gba` becomes `Game Boy Advance/Orbit (USA).gba`. The platform comes from the extension; the title keeps region and revision tags. Generic archives, disc images and installers are not identified as games.
 
 `medcat` · Python 3 · `rich` · `ebooklib` · `pymupdf` · `musicbrainzngs` · `requests` · optional: `yt-dlp`, `ia`
 
@@ -117,6 +119,7 @@ Override auto-detection with `--dest <type>` or `--type <type>`.
 | `books` | .epub, .pdf | Kavita |
 | `comics` | .cbz, .cbr | Kavita |
 | `audiobooks` | .m4b, .aa, .aax, .mp3* | Audiobookshelf |
+| `games` | .nes, .sfc, .smc, .gb, .gbc, .gba, .n64, .z64, .v64, .nds, .gen | File library (no scan required) |
 | `movies` | .mkv, .mp4, .avi | Radarr |
 | `shows` | .mkv, .mp4 | Sonarr |
 | `music` | .flac, .mp3, .opus | Lidarr |
@@ -277,6 +280,7 @@ medcat search "Dune"
 
 # Filter by media type
 medcat search "Foundation" --type books
+medcat search "homebrew" --type games
 medcat search "Interstellar" --type movies
 
 # Pick specific sources
@@ -329,6 +333,7 @@ When searching with `--type`, medcat automatically maps media types to Prowlarr/
 | `books` | 7000 (Books), 7020 (eBooks) |
 | `audiobooks` | 3030 (Audiobooks) |
 | `comics` / `manga` | 7030 (Comics) |
+| `games` | 1000 (Console) |
 | `movies` | 2000–2080 (Movies) |
 | `shows` | 5000–5080 (TV) |
 | `music` | 3000–3050 (Audio) |

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-medcat — Media Stack Ingest Tool  v2.5.0
+medcat — Media Stack Ingest Tool  v2.6.0
 Ingest media files into your media stack with metadata enrichment.
 
 Supported types: books (EPUB/PDF), comics (CBZ/CBR), audiobooks (M4B/MP3),
-movies (MKV/MP4), shows (MKV/MP4), music (FLAC/MP3), documentaries (MKV/MP4).
+movies (MKV/MP4), shows (MKV/MP4), music (FLAC/MP3), documentaries (MKV/MP4), games (console ROMs).
 
 Architecture:
     Handler adapters (BookHandler, ComicHandler, MovieHandler, etc.)
@@ -97,7 +97,7 @@ from rich.table import Table
 
 from rich.text import Text
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 import scripteer as sk
 
@@ -131,6 +131,7 @@ KNOWN_SERVICES = {
 
 # Prowlarr category IDs (Newznab standard) for filtering search results
 PROWLARR_CATEGORIES = {
+    "games":        [1000],           # Console
     "books":        [7000, 7020],     # Books → eBooks
     "audiobooks":   [3030],           # Audio → Audiobooks
     "comics":       [7030],           # Books → Comics
@@ -168,6 +169,13 @@ DEFAULT_CONFIG = {
             "path": "",
             "structure": "{Series}",
             "rename": "{Series} #{Issue:03d} - {Title}.{ext}",
+            "scan": "",
+            "scan_library_id": None,
+        },
+        "games": {
+            "path": "",
+            "structure": "{Platform}",
+            "rename": "{Title}.{ext}",
             "scan": "",
             "scan_library_id": None,
         },
@@ -1301,6 +1309,12 @@ def write_epub_metadata(filepath: str, metadata: dict):
 # ---------------------------------------------------------------------------
 
 
+GAME_PLATFORMS = {
+    ".nes": "NES", ".sfc": "SNES", ".smc": "SNES",
+    ".gb": "Game Boy", ".gbc": "Game Boy Color", ".gba": "Game Boy Advance",
+    ".n64": "Nintendo 64", ".z64": "Nintendo 64", ".v64": "Nintendo 64",
+    ".nds": "Nintendo DS", ".gen": "Genesis",
+}
 BOOK_EXTENSIONS = {".epub", ".pdf"}
 COMIC_EXTENSIONS = {".cbz", ".cbr"}
 AUDIOBOOK_EXTENSIONS = {".m4b", ".aa", ".aax"}
@@ -1352,6 +1366,8 @@ def file_matches_media_type(filepath: str, media_type: str) -> bool:
     """Return True if filepath belongs to the requested media type."""
     ext = Path(filepath).suffix.lower()
 
+    if media_type == "games":
+        return ext in GAME_PLATFORMS
     if media_type == "books":
         return ext in BOOK_EXTENSIONS
     if media_type == "comics":
@@ -1370,6 +1386,8 @@ def file_matches_media_type(filepath: str, media_type: str) -> bool:
 def detect_media_type(filepath: str) -> str:
     """Detect media type from file extension and light heuristics."""
     ext = Path(filepath).suffix.lower()
+    if ext in GAME_PLATFORMS:
+        return "games"
     if ext in BOOK_EXTENSIONS:
         return "books"
     if ext in COMIC_EXTENSIONS:
@@ -1509,6 +1527,16 @@ class AudiobookHandler(MediaHandler):
         return metadata
 
 
+class GameHandler(MediaHandler):
+    media_type = "games"
+    human_name = "Games"
+
+    def extract_metadata(self, filepath: str) -> dict:
+        metadata = extract_filename_metadata(filepath, self.media_type)
+        metadata["Platform"] = GAME_PLATFORMS.get(Path(filepath).suffix.lower(), "Unknown Platform")
+        return metadata
+
+
 class MovieHandler(MediaHandler):
     media_type = "movies"
     human_name = "Movies"
@@ -1571,6 +1599,7 @@ HANDLERS = {
     "comics": ComicHandler(),
     "manga": MangaHandler(),
     "audiobooks": AudiobookHandler(),
+    "games": GameHandler(),
     "movies": MovieHandler(),
     "shows": ShowHandler(),
     "music": MusicHandler(),
@@ -1945,7 +1974,7 @@ def render_file_result(result: dict):
 
     # Icon per type
     icons = {"books": "📖", "comics": "💬", "audiobooks": "🎧", "movies": "🎬",
-             "shows": "📺", "music": "🎵", "documentaries": "🎥"}
+             "games": "🎮", "shows": "📺", "music": "🎵", "documentaries": "🎥"}
     icon = icons.get(media_type, "📄")
 
     console.print(f"\n{icon} [bold]{meta.get('Title', 'Unknown')}[/]")
@@ -2517,6 +2546,7 @@ def _archive_search(query: str, media_type: str = None, limit: int = 20) -> list
     """Search Internet Archive. Returns list of SearchResult."""
     # Build media-type-specific query filters
     mediatype_map = {
+        "games": "software",
         "books": "texts",
         "audiobooks": "audio",
         "movies": "movies",
@@ -2629,6 +2659,7 @@ def _archive_download(result: SearchResult, dest_dir: str = None) -> bool:
 
         # Pick the best file based on media type preferences
         preferred_exts = {
+            "games": list(GAME_PLATFORMS),
             "books": [".epub", ".pdf"],
             "audiobooks": [".mp3", ".m4b", ".ogg"],
             "music": [".flac", ".mp3", ".ogg"],
@@ -2646,7 +2677,7 @@ def _archive_download(result: SearchResult, dest_dir: str = None) -> bool:
             if target_file:
                 break
 
-        if not target_file and files:
+        if not target_file and files and result.media_type != "games":
             # Fall back to first non-metadata file
             for f in files:
                 if f.get("source") != "metadata" and not f["name"].startswith("_"):
@@ -2968,6 +2999,7 @@ DEFAULT_SOURCES_BY_TYPE = {
     "audiobooks": ["prowlarr", "archive", "youtube"],
     "comics": ["prowlarr", "archive"],
     "manga": ["prowlarr", "archive"],
+    "games": ["prowlarr", "archive"],
     "movies": ["prowlarr", "youtube"],
     "shows": ["prowlarr", "youtube"],
     "music": ["prowlarr", "youtube", "archive"],
@@ -3114,6 +3146,8 @@ def _guess_media_type_from_url(url: str, content_type: str = "") -> Optional[str
 
     # Try file extension from URL path
     ext = Path(urlparse(url).path).suffix.lower()
+    if ext in GAME_PLATFORMS:
+        return "games"
     ext_map = {
         ".epub": "books",
         ".pdf": "books",
