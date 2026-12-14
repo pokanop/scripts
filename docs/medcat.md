@@ -145,6 +145,23 @@ CBR archives require `7z`, `unar`, or `bsdtar` on PATH for ComicInfo.xml extract
 
 ## Configuration
 
+### Network destinations
+
+Run `medcat mount setup` for the terminal wizard. Select a trusted server, choose a listed share or enter one manually, review the mount command, then choose a suggested media directory or type a relative path. Confirm before saving. Cancelling after connection leaves the share mounted.
+
+`medcat mount scan` lists local mDNS advertisements on standard SMB/NFS ports, not every device. For a server that doesn't advertise, use `medcat mount scan --host nas.local --protocol nfs` to list exports or `medcat mount setup --host nas.local` for SMB. Only select trusted servers: native clients may use your current credentials.
+
+Linux uses `smbclient`, `cifs-utils` and `nfs-common` (or equivalents); macOS uses `smbutil`, `mount_smbfs` and native NFS tools. POSIX mounts use stable paths under `~/medcat-mounts/` and may require sudo. Windows uses `net view` and UNC paths for SMB; map NFS manually with Client for NFS. NFS listing requires `showmount`; servers that disable listing need manual export entry. For an already mounted volume:
+
+```sh
+medcat mount suggest /Volumes/Media       # list matching immediate subfolders
+medcat mount bind movies /Volumes/Media/Movies
+```
+
+You can bind any writable folder; suggestions are optional. Verify that the share is connected **before the first bind**. Binding records the path and creates a small `.medcat-volume-*` marker there. Keep it: medcat checks for it before treating the destination as local, so a disconnected share with an empty mount directory does not silently receive deliveries. Rebinding the same connected folder is safe.
+
+If discovery finds nothing, enter the hostname directly in the wizard. After reboot, reconnect at the same path. Run `medcat mount status` to check all saved markers; an unavailable folder produces a nonzero exit. This checks marker presence, not write permissions. For automatic reconnection, use the OS: a mapped drive with **Reconnect at sign-in** (or a stable UNC path) on Windows, a volume login item on macOS, or an administrator-managed automount on Linux. Medcat does not store share passwords or change system mount configuration.
+
 ### Interactive Setup
 
 ```bash
