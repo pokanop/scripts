@@ -145,6 +145,19 @@ CBR archives require `7z`, `unar`, or `bsdtar` on PATH for ComicInfo.xml extract
 
 ## Configuration
 
+### Network destinations
+
+Run `medcat mount browse` to open Finder, Explorer, or the Linux GIO network browser. Select a server and connect using your OS credential prompt. On headless systems, mount NFS/SMB normally and skip the browser. Medcat needs a filesystem path, not a share URL.
+
+```sh
+medcat mount suggest /Volumes/Media       # list matching immediate subfolders
+medcat mount bind movies /Volumes/Media/Movies
+```
+
+You can bind any writable folder; suggestions are optional. Verify that the share is connected **before the first bind**. Binding records the path and creates a small `.medcat-volume-*` marker there. Keep it: medcat checks for it before treating the destination as local, so a disconnected share with an empty mount directory does not silently receive deliveries. Rebinding the same connected folder is safe.
+
+After reboot, reconnect at the same path. For automatic reconnection, use the OS: a mapped drive with **Reconnect at sign-in** (or a stable UNC path) on Windows, a volume login item on macOS, or an administrator-managed automount on Linux. Medcat does not store share passwords or change system mount configuration.
+
 ### Interactive Setup
 
 ```bash

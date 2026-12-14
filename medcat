@@ -637,6 +637,9 @@ def _run_wizard_sections(config: dict, section: str = None):
 def destination_root_is_local(dest_config: dict) -> bool:
     """Return True when the configured destination root is mounted locally."""
     root = dest_config.get("path", "")
+    marker = dest_config.get("mount_marker")
+    if marker and (not root or not (Path(root) / marker).is_file()):
+        raise sk.CliError("Network destination unavailable. Reconnect the share before delivery.")
     return bool(root) and os.path.isdir(root)
 
 
@@ -3836,6 +3839,46 @@ def cmd_search(args):
     console.print()
 
 
+def cmd_mount(args):
+    """Use the desktop's authenticated network browser, then bind a chosen folder."""
+    if args.mount_action == "browse":
+        command = (["explorer.exe", "shell:NetworkPlacesFolder"] if os.name == "nt" else
+                   ["open", "network://"] if sys.platform == "darwin" else ["gio", "open", "network:///"])
+        try:
+            subprocess.run(command, check=os.name != "nt")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise sk.CliError("Could not open network browser. Mount the share manually, then run medcat mount bind.") from exc
+        return
+
+    try:
+        folder = Path(args.folder).expanduser().resolve(strict=True)
+        if not folder.is_dir():
+            raise sk.CliError("Select an existing directory on the connected volume.")
+        if args.mount_action == "suggest":
+            # Inspect only immediate children of the user-selected share.
+            names = DEFAULT_CONFIG["destinations"]
+            for child in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
+                kind = child.name.casefold()
+                if kind in names and not child.is_symlink() and child.is_dir():
+                    print(f"{kind}\t{child}")
+            return
+
+        # Save only persisted values, not effective defaults or environment secrets.
+        config = json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+        dest = config.setdefault("destinations", {}).setdefault(args.media_type, {})
+        marker = dest.get("mount_marker")
+        if dest.get("path") == str(folder) and marker:
+            destination_root_is_local(dest)  # Never re-stamp an empty, disconnected mountpoint.
+        else:
+            with tempfile.NamedTemporaryFile(prefix=".medcat-volume-", dir=folder, delete=False) as stamp:
+                marker = Path(stamp.name).name
+            dest.update(path=str(folder), mount_marker=marker)
+            save_config(config)
+        print(f"{args.media_type}: {folder}")
+    except (ValueError, OSError) as exc:
+        raise sk.CliError(f"Could not {args.mount_action} network destination: {exc}") from exc
+
+
 def build_parser():
     parser = sk.make_parser(
         "medcat", __version__, TAGLINE, icon=ICON,
@@ -3881,6 +3924,15 @@ def build_parser():
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
     # --- setup ---
+    mounts = subparsers.add_parser("mount", help="Find network shares and bind delivery folders")
+    mount_sub = mounts.add_subparsers(dest="mount_action", required=True)
+    mount_sub.add_parser("browse", help="Open the OS network browser to discover and connect shares")
+    suggest = mount_sub.add_parser("suggest", help="List matching media folders on a connected share")
+    suggest.add_argument("folder")
+    bind = mount_sub.add_parser("bind", help="Remember a connected folder and mark it for availability checks")
+    bind.add_argument("media_type", choices=DEFAULT_CONFIG["destinations"])
+    bind.add_argument("folder")
+
     setup_p = subparsers.add_parser("setup", help="Interactive setup wizard (first launch or reconfigure)")
     setup_p.add_argument("--section", "-s",
                          choices=["transport", "destinations", "services"],
@@ -4005,6 +4057,7 @@ def cmd_doctor(args) -> int:
 # Command dispatch. (Note: the module-level ``HANDLERS`` dict is media-type
 # destinations, not commands — keep these separate.)
 COMMANDS = {
+    "mount": cmd_mount,
     "setup": cmd_setup,
     "ingest": cmd_ingest,
     "identify": cmd_identify,
