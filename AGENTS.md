@@ -119,7 +119,7 @@ python tests/rehearse_manager.py /path/to/new-empty-install
 
 Unit/characterization tests use `tests/conftest.py`'s `tool_loader` for root tools.
 Keep existing characterization behavior unless an intentional change is documented.
-The required CI migration matrix runs on Linux/macOS/Windows and Python 3.11/3.14.
+The required CI migration matrix runs on Linux, macOS, and Windows with Python 3.11.
 The existing Voxtract implementation is POSIX-only (`fcntl`); do not claim Windows
 support or end-to-end media processing based solely on help/install smoke evidence.
 
