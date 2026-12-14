@@ -37,6 +37,39 @@ def test_game_packages(games, name, platform):
     assert games.get_handler('games').extract_metadata(name)['Platform'] == platform
 
 
+@pytest.mark.parametrize('name,expected', [
+    ('PS2/Orbit.iso', 'PlayStation 2'), ('Orbit [PS5].pkg', 'PlayStation 5'),
+    ('Orbit (Xbox One).zip', 'Xbox One'), ('Orbit [MAME].7z', 'Arcade'),
+    ('Orbit.p8', 'PICO-8'), ('Orbit.a78', 'Atari 7800'), ('Orbit.d64', 'Commodore 64'),
+    ('Orbit (USA).zip', 'Other'), ('Windowsill.zip', 'Other'),
+])
+def test_game_platform_hints(games, name, expected):
+    assert games.game_platform(Path(name)) == expected
+
+
+def test_custom_platform_from_url_search(games, monkeypatch, tmp_path):
+    def download(result, dest):
+        (Path(dest) / result.title).write_bytes(b'package')
+        return True
+    monkeypatch.setattr(games, '_download_direct_url', download)
+    monkeypatch.setattr(games, '_probe_direct_url', lambda url: games.SearchResult(
+        title='Orbit.new', source='direct', download_url=url))
+    games.cmd_search(games.build_parser().parse_args([
+        'search', '--platform', 'Custom System', 'https://example.org/Orbit.new']))
+    assert (tmp_path / 'library' / 'Custom System' / 'Orbit.new').is_file()
+
+
+def test_game_bundle_disconnected_mount(games, tmp_path):
+    config = games.load_config()
+    config['destinations']['games']['mount_marker'] = '.disconnected'
+    root = tmp_path / 'Orbit'
+    root.mkdir()
+    (root / 'setup.exe').touch()
+    with pytest.raises(games.sk.CliError, match='Reconnect'):
+        games.ingest_game_bundle(root, config, yes=True)
+    assert not list((tmp_path / 'library').iterdir())
+
+
 def test_explicit_arbitrary_package_and_collision(games, tmp_path):
     source = tmp_path / 'Orbit'
     source.write_bytes(b'first')

@@ -1319,24 +1319,68 @@ GAME_PLATFORMS = {
     ".wua": "Wii U", ".vpk": "PS Vita", ".pbp": "PlayStation",
     ".xex": "Xbox 360", ".xbe": "Xbox", ".sms": "Master System",
     ".a26": "Atari 2600", ".pce": "PC Engine", ".gdi": "Dreamcast",
+    ".a52": "Atari 5200", ".a78": "Atari 7800", ".lnx": "Atari Lynx",
+    ".j64": "Atari Jaguar", ".fds": "Famicom Disk System", ".ndsi": "Nintendo DSi",
+    ".nro": "Switch", ".wux": "Wii U", ".wud": "Wii U", ".cxi": "Nintendo 3DS",
+    ".32x": "Sega 32X", ".gg": "Game Gear", ".sgx": "SuperGrafx",
+    ".ngp": "Neo Geo Pocket", ".ngc": "Neo Geo Pocket Color", ".neo": "Neo Geo",
+    ".wsc": "WonderSwan Color", ".vec": "Vectrex", ".col": "ColecoVision",
+    ".d64": "Commodore 64", ".t64": "Commodore 64",
+    ".ipf": "Amiga", ".adz": "Amiga", ".tzx": "ZX Spectrum", ".z80": "ZX Spectrum",
+    ".p8": "PICO-8", ".tic": "TIC-80", ".pdx": "Playdate", ".xiso": "Xbox",
+    ".xvc": "Xbox", ".zso": "PSP",
 }
 # Generic formats belong in an explicit games selection, not global detection.
 GAME_PACKAGES = {
     "Windows": ".exe .msi .msix .appx .msixbundle .msu .cab",
     "Linux": ".sh .run .appimage .deb .rpm .flatpak .flatpakref",
     "macOS": ".dmg .mpkg", "Android": ".apk .apks .xapk .aab .obb", "iOS": ".ipa",
-    "Nintendo 3DS": ".3ds .cia", "PC": ".gog .acf .vdf .dosz",
+    "Nintendo 3DS": ".3ds .cia", "PC": ".gog .acf .vdf", "DOS": ".dosz",
+    "Amiga": ".adf .lha", "Commodore 64": ".crt .prg", "Atari ST": ".st .msa",
+    "WonderSwan": ".ws", "Virtual Boy": ".vb", "Genesis": ".smd",
+    "Web": ".html .htm .wasm", "Java ME": ".jar .jad",
     "Other": (".zip .rar .7z .tar .gz .bz2 .xz .zst .tgz .tbz2 .txz .lzma .lz4 .zipx "
               ".iso .img .bin .cue .chd .mds .mdf .ccd .sub .nrg .cso .cdi .dmgpart .isz "
-              ".rom .pkg .jar .jad .wad .patch .ips .bps .xdelta .pak .pck .love .swf .m3u"),
+              ".rom .pkg .dsk .tap .cas .wad .patch .ips .bps .xdelta .pak .pck .love .swf .m3u"),
 }
 GAME_PACKAGE_PLATFORMS = {ext: platform for platform, formats in GAME_PACKAGES.items()
                           for ext in formats.split()}
 
 
+# Only use delimited tags or exact folder names, never substrings of titles.
+GAME_LABELS = {p.casefold(): p for p in (*GAME_PLATFORMS.values(), *GAME_PACKAGES)}
+GAME_LABELS.update({
+    "ps1": "PlayStation", "psx": "PlayStation", "ps2": "PlayStation 2",
+    "ps3": "PlayStation 3", "ps4": "PlayStation 4", "ps5": "PlayStation 5",
+    "psvita": "PS Vita", "xbox 360": "Xbox 360", "xbox one": "Xbox One",
+    "xbox series": "Xbox Series", "saturn": "Saturn", "gamecube": "GameCube",
+    "mame": "Arcade", "msx": "MSX", "c64": "Commodore 64", "3do": "3DO",
+    "win64": "Windows", "win32": "Windows", "mac": "macOS", "steam deck": "Steam Deck",
+    "quest": "Quest", "vr": "VR", "n64": "Nintendo 64", "gba": "Game Boy Advance",
+})
+
+
 def game_platform(path: Path) -> str:
     ext = path.suffix.lower()
-    return GAME_PLATFORMS.get(ext) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
+    if ext in GAME_PLATFORMS:
+        return GAME_PLATFORMS[ext]
+    for tag in re.findall(r"\[([^\]]+)\]|\(([^)]+)\)", path.stem):
+        label = GAME_LABELS.get((tag[0] or tag[1]).strip().casefold())
+        if label:
+            return label
+    return GAME_LABELS.get(path.parent.name.casefold()) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
+
+
+def game_override(args) -> Optional[str]:
+    value = getattr(args, 'platform', None)
+    if value is None:
+        return None
+    if any(getattr(args, key, None) not in (None, 'games') for key in ('type', 'dest')):
+        raise sk.CliError('--platform applies only to games')
+    label = safe_filename(value)
+    if not label:
+        raise sk.CliError('Provide a platform name, for example --platform PS2')
+    return label
 
 
 BOOK_EXTENSIONS = {".epub", ".pdf"}
@@ -2152,11 +2196,14 @@ def cmd_ingest(args):
 
     # Validate dest type
     media_type = args.dest
+    platform = game_override(args)
+    if platform:
+        media_type = "games"
     if getattr(args, "bundle", False):
         if media_type not in (None, "games"):
             raise sk.CliError("--bundle requires games")
         for path in args.paths:
-            ingest_game_bundle(Path(path), config, platform=args.platform, dry_run=args.dry_run,
+            ingest_game_bundle(Path(path), config, platform=platform, dry_run=args.dry_run,
                                yes=args.yes, scan=args.scan)
         return
     if not media_type:
@@ -2169,6 +2216,7 @@ def cmd_ingest(args):
 
     if media_type not in HANDLERS:
         console.print(f"[red]Unknown media type: {media_type}[/]")
+        console.print("For a game package use --dest games, or --bundle for a complete game folder.")
         console.print(f"[dim]Supported types: {', '.join(HANDLERS.keys())}[/]")
         sys.exit(1)
 
@@ -2184,7 +2232,7 @@ def cmd_ingest(args):
     all_files = []
     for path in args.paths:
         matches = find_media_files(path, media_type)
-        if media_type == "games" and not args.dest:
+        if media_type == "games" and not args.dest and not platform:
             matches = [f for f in matches if detect_media_type(f) == "games"]
         all_files.extend(matches)
 
@@ -2214,8 +2262,8 @@ def cmd_ingest(args):
         "scan": args.scan,
         "yes": args.yes,
     }
-    if media_type == "games" and getattr(args, "platform", None):
-        process_kwargs["platform"] = args.platform
+    if platform:
+        process_kwargs["platform"] = platform
     interactive = not args.yes and not args.dry_run
 
     if interactive:
@@ -2245,7 +2293,8 @@ def cmd_ingest(args):
 
     summary = []
     if ok:
-        summary.append(f"[green]{len(ok)} ingested[/]")
+        action = "planned" if args.dry_run else "ingested"
+        summary.append(f"[green]{len(ok)} {action}[/]")
     if skipped:
         summary.append(f"[yellow]{len(skipped)} skipped[/]")
     if errors:
@@ -2269,16 +2318,18 @@ def cmd_identify(args):
     """Handle 'identify' command."""
     config = load_config()
 
+    platform = game_override(args)
+    requested = "games" if platform else getattr(args, "type", None)
     files = []
     for path in args.paths:
-        files.extend(find_media_files(path, getattr(args, "type", None)))
+        files.extend(find_media_files(path, requested))
 
     if not files:
         console.print("[yellow]No files found.[/]")
         return
 
     for filepath in files:
-        media_type = getattr(args, "type", None) or detect_media_type(filepath)
+        media_type = requested or detect_media_type(filepath)
         handler = get_handler(media_type)
         if not handler:
             console.print(f"[dim]{filepath}[/] → [yellow]unknown type[/]")
@@ -2286,6 +2337,8 @@ def cmd_identify(args):
 
         dest_config = config.get("destinations", {}).get(media_type, {})
         metadata = handler.extract_metadata(filepath)
+        if platform:
+            metadata["Platform"] = platform
 
         if not args.no_enrich:
             metadata = handler.enrich_metadata(metadata)
@@ -2295,7 +2348,7 @@ def cmd_identify(args):
         result = {"status": "ok", "file": filepath, "dest": str(dest_file),
                   "metadata": metadata, "media_type": media_type, "handler": handler}
         render_file_result(result)
-        console.print(f"  → [dim]{dest_file}[/]")
+        console.print(Text(f"  → {dest_file}", style="dim"))
 
 
 def cmd_scan(args):
@@ -3548,7 +3601,7 @@ def _download_torrent_file(url: str, config: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def download_game(result: SearchResult, config: dict, *, no_ingest=False, scan=False, dry_run=False):
+def download_game(result: SearchResult, config: dict, *, platform=None, no_ingest=False, scan=False, dry_run=False):
     """Stage only this download before routing through normal game ingestion."""
     result.media_type = "games"
     if dry_run:
@@ -3564,9 +3617,9 @@ def download_game(result: SearchResult, config: dict, *, no_ingest=False, scan=F
         return
     members = list(stage.iterdir())
     if len(members) == 1 and members[0].is_file():
-        ok = process_file(str(members[0]), "games", config, yes=True, no_prompt=True, scan=scan)["status"] == "ok"
+        ok = process_file(str(members[0]), "games", config, platform=platform, yes=True, no_prompt=True, scan=scan)["status"] == "ok"
     else:
-        ok = ingest_game_bundle(stage, config, title=result.title, yes=True, scan=scan)
+        ok = ingest_game_bundle(stage, config, platform=platform, title=result.title, yes=True, scan=scan)
     if ok:
         shutil.rmtree(stage)
     else:
@@ -3577,7 +3630,8 @@ def cmd_grab(args):
     """Handle 'grab' command — download from any URL with auto-routing."""
     config = load_config()
     url = getattr(args, "url", "")
-    media_type = getattr(args, "type", None) or getattr(args, "dest", None)
+    platform = game_override(args)
+    media_type = 'games' if platform else getattr(args, "type", None) or getattr(args, "dest", None)
     audio_only = getattr(args, "audio", False)
     scan = getattr(args, "scan", False)
     no_ingest = getattr(args, "no_ingest", False)
@@ -3705,7 +3759,7 @@ def cmd_grab(args):
             return
 
         if media_type == "games":
-            return download_game(result, config, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
+            return download_game(result, config, platform=platform, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
         dest_dir = None
         mt = media_type
         if mt and not no_ingest:
@@ -3762,7 +3816,7 @@ def cmd_grab(args):
             return
 
         if media_type == "games":
-            return download_game(result, config, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
+            return download_game(result, config, platform=platform, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
         # Determine destination
         dest_dir = None
         mt = media_type
@@ -3884,7 +3938,8 @@ def cmd_search(args):
     config = load_config()
 
     query = args.query
-    media_type = getattr(args, "type", None) or None
+    platform = game_override(args)
+    media_type = 'games' if platform else getattr(args, "type", None)
 
     # --- URL auto-detection: if query looks like a URL, redirect to grab ---
     if _looks_like_url(query):
@@ -3894,6 +3949,7 @@ def cmd_search(args):
             pass
         ga = _GrabArgs()
         ga.url = query
+        ga.platform = platform
         ga.type = media_type
         ga.dest = getattr(args, "dest", None) or media_type
         ga.audio = getattr(args, "audio", False)
@@ -4009,7 +4065,7 @@ def cmd_search(args):
             dest_dir = None
             mt = r.media_type or media_type
             if mt == "games" and r.source == "archive":
-                download_game(r, config, no_ingest=args.no_ingest)
+                download_game(r, config, platform=platform, no_ingest=args.no_ingest)
                 continue
             if mt and not getattr(args, "no_ingest", False):
                 dest_config = config.get("destinations", {}).get(mt, {})
@@ -4334,6 +4390,8 @@ def build_parser():
               medcat setup --section services        # Reconfigure just services
               medcat identify ~/Downloads/*.epub     # Show metadata without moving
               medcat ingest book.epub                # Ingest with auto-detection
+              medcat ingest --platform DOS game.zip --dry-run
+              medcat ingest --bundle ./Game          # Copy a complete game folder
               medcat ingest --dest comics ./comics/ --dry-run
               medcat ingest --dest books ~/Downloads/ --scan --yes
               # Manage config
@@ -4403,7 +4461,7 @@ def build_parser():
     ingest.add_argument("--yes", "-y", action="store_true", help="Auto-confirm all actions (no prompts)")
 
     ingest.add_argument("--bundle", action="store_true", help="Copy each game directory intact, including all companion files")
-    ingest.add_argument("--platform", help="Override the games platform (e.g. DOS, Windows, PS2)")
+
 
     # --- identify ---
     identify = subparsers.add_parser("identify", help="Show file metadata without moving anything")
@@ -4451,6 +4509,9 @@ def build_parser():
                       help="Show what would happen without downloading")
     grab.add_argument("--info", action="store_true",
                       help="Only show URL metadata, don't download")
+
+    for command in (identify, ingest, search, grab):
+        command.add_argument('--platform', metavar='NAME', help='Treat as games and set any platform label (e.g. DOS, PS2) for local import')
 
     # --- config ---
     config_p = subparsers.add_parser("config", help="Manage configuration")
