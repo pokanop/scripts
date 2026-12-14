@@ -1,4 +1,4 @@
-# 📚 medcat — Media Stack Ingest Tool · v2.4.1
+# 📚 medcat — Media Stack Ingest Tool · v2.5.0
 
 **Ingest media files into your media stack with metadata enrichment.**
 

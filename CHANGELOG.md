@@ -706,6 +706,10 @@ Newest entries on top, within each tool.
 
 ## medcat
 
+### 2.5.0 — 2026-12-14
+
+- Search results wrap full titles and metadata, using a numbered list on narrower terminals.
+
 ### 2.4.1 — 2026-10-28
 
 - Import the published Scripteer 2.0.0 runtime.
