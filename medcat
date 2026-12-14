@@ -81,6 +81,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import uuid
 import textwrap
 import time
 import xml.etree.ElementTree as ET
@@ -1350,6 +1351,12 @@ GAME_PACKAGE_PLATFORMS = {ext: platform for platform, formats in GAME_PACKAGES.i
 # Only use delimited tags or exact folder names, never substrings of titles.
 GAME_LABELS = {p.casefold(): p for p in (*GAME_PLATFORMS.values(), *GAME_PACKAGES)}
 GAME_LABELS.update({
+    "3ds": "Nintendo 3DS", "nds": "Nintendo DS", "nintendo switch": "Switch",
+    "gc": "GameCube", "ngc": "GameCube", "sfc": "SNES", "super famicom": "SNES",
+    "super nintendo entertainment system": "SNES", "nintendo entertainment system": "NES",
+    "mega drive": "Genesis", "mega drive - genesis": "Genesis", "sega cd": "Sega CD",
+    "mega cd": "Sega CD", "mega-cd - sega cd": "Sega CD", "turbografx-16": "PC Engine",
+    "turbografx 16": "PC Engine", "pc engine - turbografx 16": "PC Engine",
     "ps1": "PlayStation", "psx": "PlayStation", "ps2": "PlayStation 2",
     "ps3": "PlayStation 3", "ps4": "PlayStation 4", "ps5": "PlayStation 5",
     "psvita": "PS Vita", "xbox 360": "Xbox 360", "xbox one": "Xbox One",
@@ -1360,15 +1367,27 @@ GAME_LABELS.update({
 })
 
 
+GAME_LABELS.update({name.casefold(): name for name in GAME_LABELS.values()})
+
+
+def game_label(value: str) -> Optional[str]:
+    label = value.strip().casefold()
+    # No-Intro / Redump folders commonly prefix the system with its vendor.
+    vendor, sep, system = label.partition(' - ')
+    if sep and vendor in {'nintendo', 'sega', 'sony', 'microsoft', 'nec', 'atari', 'snk', 'bandai'}:
+        return GAME_LABELS.get(system) or GAME_LABELS.get(f'{vendor} {system}')
+    return GAME_LABELS.get(label)
+
+
 def game_platform(path: Path) -> str:
     ext = path.suffix.lower()
     if ext in GAME_PLATFORMS:
         return GAME_PLATFORMS[ext]
     for tag in re.findall(r"\[([^\]]+)\]|\(([^)]+)\)", path.stem):
-        label = GAME_LABELS.get((tag[0] or tag[1]).strip().casefold())
+        label = game_label(tag[0] or tag[1])
         if label:
             return label
-    return GAME_LABELS.get(path.parent.name.casefold()) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
+    return game_label(path.parent.name) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
 
 
 def game_override(args) -> Optional[str]:
@@ -2140,8 +2159,8 @@ def render_file_result(result: dict):
 
 
 def ingest_game_bundle(root: Path, config: dict, *, platform=None, title=None,
-                       dry_run=False, yes=False, scan=False) -> bool:
-    """Copy a release as a unit, retaining the source (including for seeding)."""
+                       dry_run=False, yes=False, scan=False) -> Optional[bool]:
+    """Return True for a published release, False for failure, None for a skip."""
     dest = config["destinations"]["games"]
     if root.is_symlink() or not root.is_dir() or not dest.get("path"):
         console.print("[red]Choose a game directory and configure destinations.games.path.[/]")
@@ -2162,22 +2181,48 @@ def ingest_game_bundle(root: Path, config: dict, *, platform=None, title=None,
     if "{Title}" not in dest["structure"]:
         folder /= name
     console.print(Text(f"{len(files)} game files → {folder}"))
-    if (folder.resolve().is_relative_to(root) or folder.exists() or folder.is_symlink()
-            or not folder.resolve().is_relative_to(Path(dest["path"]).resolve())):
-        console.print("[red]Choose a new destination outside the source directory.[/]")
+    if folder.resolve().is_relative_to(root):
+        console.print("[red]Destination is inside the source directory.[/]")
+        return False
+    if not folder.resolve().is_relative_to(Path(dest['path']).resolve()):
+        console.print("[red]Destination is outside the configured games library.[/]")
+        return False
+    if folder.exists() or folder.is_symlink():
+        console.print("[red]Game folder already exists. Choose another name or platform.[/]")
         return False
     if dry_run or (not yes and not _prompt_yes_no("Copy game folder?", default=False)):
-        return False
+        return None
+    stage = folder.with_name(f'.{folder.name}.{uuid.uuid4().hex}.partial')
+    local = destination_root_is_local(dest)
     try:
-        if destination_root_is_local(dest):
-            folder.mkdir(parents=True, exist_ok=False)
+        ensure_destination_dir(str(folder.parent), dest, config)
+        if local:
+            stage.mkdir()
         else:
-            ensure_destination_dir(str(folder.parent), dest, config)
             ssh, _ = _transport_ssh_scp_bases(config)
-            _run_transport(ssh + [f"root@{_get_transport_host(dest, config)}", f"mkdir -- {shlex.quote(str(folder))}"],
-                           "Creating new game folder")
-        for p in files:
-            copy_to_destination(p, folder / p.relative_to(root), dest, config)
+            ssh.append(f'root@{_get_transport_host(dest, config)}')
+            target, partial = shlex.quote(str(folder)), shlex.quote(str(stage))
+            unused = f'test ! -e {target} && test ! -L {target}'
+            _run_transport(ssh + [unused], 'Game folder already exists or is inaccessible')
+            _run_transport(ssh + [f'mkdir -- {partial}'], 'Creating game staging folder')
+        published = False
+        try:
+            for p in files:
+                copy_to_destination(p, stage / p.relative_to(root), dest, config)
+            if local:
+                destination_root_is_local(dest)  # Recheck the volume marker before publishing.
+                if folder.exists() or folder.is_symlink():
+                    raise FileExistsError(f'Game folder already exists: {folder}')
+                stage.rename(folder)
+            else:
+                _run_transport(ssh + [f'{unused} && mv -T -- {partial} {target}'], 'Publishing game folder')
+            published = True
+        finally:
+            if not published:
+                if local:
+                    shutil.rmtree(stage)
+                else:
+                    _run_transport(ssh + [f'rm -rf -- {partial}'], 'Removing game staging folder')
     except (OSError, RuntimeError) as exc:
         console.print(Text(f"Incomplete copy: {exc}. Source retained.", style="red"))
         return False
@@ -2202,10 +2247,13 @@ def cmd_ingest(args):
     if getattr(args, "bundle", False):
         if media_type not in (None, "games"):
             raise sk.CliError("--bundle requires games")
+        failed = False
         for path in args.paths:
-            ingest_game_bundle(Path(path), config, platform=platform, dry_run=args.dry_run,
-                               yes=args.yes, scan=args.scan)
-        return
+            result = ingest_game_bundle(Path(path), config, platform=platform, dry_run=args.dry_run,
+                                        yes=args.yes, scan=args.scan)
+            if result is False:
+                failed = True
+        return int(failed and not args.dry_run)
     if not media_type:
         # Detect from first file
         files = find_media_files(args.paths[0])

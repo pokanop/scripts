@@ -711,6 +711,7 @@ Newest entries on top, within each tool.
 - Discover advertised SMB/NFS servers, choose shares and bind guarded delivery folders from the terminal.
 
 ### 2.6.0 — 2026-12-14
+
 - Add a `games` destination for PC, console and mobile games, including archives, images and installers. Support platform overrides, complete release folders via `ingest --bundle`, search and staged downloads.
 
 ### 2.5.0 — 2026-12-14

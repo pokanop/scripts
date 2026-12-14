@@ -42,6 +42,14 @@ def test_game_packages(games, name, platform):
     ('Orbit (Xbox One).zip', 'Xbox One'), ('Orbit [MAME].7z', 'Arcade'),
     ('Orbit.p8', 'PICO-8'), ('Orbit.a78', 'Atari 7800'), ('Orbit.d64', 'Commodore 64'),
     ('Orbit (USA).zip', 'Other'), ('Windowsill.zip', 'Other'),
+    ('Orbit (3DS).zip', 'Nintendo 3DS'), ('Orbit [NDS].zip', 'Nintendo DS'),
+    ('Orbit (Mega Drive).zip', 'Genesis'), ('Orbit [SFC].zip', 'SNES'),
+    ('Orbit (Sega CD).cue', 'Sega CD'), ('Orbit (TurboGrafx-16).zip', 'PC Engine'),
+    ('Orbit (GC).iso', 'GameCube'), ('Nintendo Switch/Orbit.zip', 'Switch'),
+    ('Nintendo - Super Nintendo Entertainment System/Orbit.zip', 'SNES'),
+    ('Sega - Mega Drive - Genesis/Orbit.zip', 'Genesis'),
+    ('Sony - PlayStation 2/Orbit.iso', 'PlayStation 2'),
+    ('NEC - PC Engine - TurboGrafx 16/Orbit.zip', 'PC Engine'),
 ])
 def test_game_platform_hints(games, name, expected):
     assert games.game_platform(Path(name)) == expected
@@ -97,6 +105,43 @@ def test_bundle_preserves_layout_and_source(games, tmp_path):
     for name in names:
         assert (root / name).read_text() == (dest / name).read_text() == name
     assert not games.ingest_game_bundle(root, games.load_config(), yes=True)
+
+
+def test_bundle_retry_and_exit_status(games, tmp_path, monkeypatch):
+    root = tmp_path / 'Orbit'
+    root.mkdir()
+    for name in 'abc':
+        (root / name).write_text(name)
+    target = tmp_path / 'library' / 'Other' / 'Orbit'
+    copy = games.copy_to_destination
+
+    def fail_second(source, dest, *args):
+        assert not target.exists()
+        if source.name == 'b':
+            raise OSError('disk full')
+        copy(source, dest, *args)
+
+    monkeypatch.setattr(games.sys, 'argv', ['medcat', 'ingest', '--bundle', '--yes', str(root)])
+    monkeypatch.setattr(games, 'copy_to_destination', fail_second)
+    assert games.main() == 1
+    assert not list(target.parent.iterdir())
+    monkeypatch.setattr(games, 'copy_to_destination', copy)
+    assert games.main() == 0
+    assert sorted(p.name for p in target.iterdir()) == list('abc')
+    assert games.main() == 1  # collision
+
+
+def test_bundle_skip_status(games, tmp_path, monkeypatch):
+    root = tmp_path / 'Orbit'
+    args = games.build_parser().parse_args(['ingest', '--bundle', str(root)])
+    assert games.cmd_ingest(args) == 1
+    root.mkdir()
+    (root / 'track.bin').touch()
+    monkeypatch.setattr(games, '_prompt_yes_no', lambda *a, **kw: False)
+    assert games.cmd_ingest(args) == 0
+    args.dry_run = True
+    assert games.cmd_ingest(args) == 0
+    assert not list((tmp_path / 'library').iterdir())
 
 
 def test_archive_originals_are_one_release(games, tmp_path, monkeypatch):
