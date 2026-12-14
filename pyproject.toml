@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-medcat = ["ebooklib", "musicbrainzngs", "pymupdf", "yt-dlp"]
+medcat = ["zeroconf>=0.132,<1", "ebooklib", "musicbrainzngs", "pymupdf", "yt-dlp"]
 keyferry = ["readchar"]
 aikit = ["flask", "readchar"]
 pluck = ["ruamel.yaml", "tomli-w"]

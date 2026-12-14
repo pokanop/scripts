@@ -1,4 +1,5 @@
 -r base.txt
+zeroconf>=0.132,<1
 ebooklib
 musicbrainzngs
 pymupdf

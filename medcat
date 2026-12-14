@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-medcat — Media Stack Ingest Tool  v2.5.0
+medcat — Media Stack Ingest Tool  v2.6.0
 Ingest media files into your media stack with metadata enrichment.
 
 Supported types: books (EPUB/PDF), comics (CBZ/CBR), audiobooks (M4B/MP3),
@@ -97,7 +97,7 @@ from rich.table import Table
 
 from rich.text import Text
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 import scripteer as sk
 
@@ -3839,28 +3839,206 @@ def cmd_search(args):
     console.print()
 
 
-def cmd_mount(args):
-    """Use the desktop's authenticated network browser, then bind a chosen folder."""
-    if args.mount_action == "browse":
-        command = (["explorer.exe", "shell:NetworkPlacesFolder"] if os.name == "nt" else
-                   ["open", "network://"] if sys.platform == "darwin" else ["gio", "open", "network:///"])
-        try:
-            subprocess.run(command, check=os.name != "nt")
-        except (OSError, subprocess.CalledProcessError) as exc:
-            raise sk.CliError("Could not open network browser. Mount the share manually, then run medcat mount bind.") from exc
-        return
-
+def _discover_storage(interfaces=None) -> list[tuple[str, str]]:
+    """Browse advertised file services only; no connections or authentication."""
     try:
+        from zeroconf import ServiceBrowser, ServiceStateChange, Zeroconf
+    except ImportError as exc:
+        raise sk.CliError("Install zeroconf or use medcat mount setup --host HOST.") from exc
+
+    types = {"_smb._tcp.local.": ("smb", 445), "_nfs._tcp.local.": ("nfs", 2049)}
+    names = set()
+
+    def changed(zeroconf, service_type, name, state_change):
+        if state_change == ServiceStateChange.Removed:
+            names.discard((service_type, name))
+        else:
+            names.add((service_type, name))
+
+    options = {} if interfaces is None else {"interfaces": interfaces}
+    found = set()
+    with Zeroconf(**options) as network:
+        browser = ServiceBrowser(network, list(types), handlers=[changed])
+        try:
+            time.sleep(3)
+        finally:
+            browser.cancel()
+        deadline = time.monotonic() + 3
+        for kind, name in sorted(names):
+            remaining = int((deadline - time.monotonic()) * 1000)
+            if remaining <= 0:
+                break
+            info = network.get_service_info(kind, name, timeout=min(remaining, 500))
+            protocol, port = types[kind]
+            if info and info.port == port:
+                addresses = info.parsed_addresses()
+                host = next((ip for ip in addresses if ':' not in ip), (info.server or '').rstrip('.'))
+                if re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', host):
+                    found.add((protocol, host))
+    return sorted(found)
+
+
+def _share_names(protocol: str, host: str) -> list[str]:
+    """Ask only the selected server for shares. Never prompt for credentials here."""
+    if protocol == 'nfs':
+        command = ['showmount', '-e', host]
+    elif sys.platform == 'darwin':
+        command = ['smbutil', 'view', '-N', '//' + host]
+    elif os.name == 'nt':
+        command = ['net.exe', 'view', '\\\\' + host]
+    else:
+        command = ['smbclient', '-g', '-N', '-L', '//' + host]
+    result = sk.run(command, timeout=8, input='')
+    if not result.ok:
+        print(f'{command[0]} unavailable or listing denied. Enter the share manually.')
+        return []
+    shares = set()
+    for line in result.out.splitlines():
+        if protocol == 'nfs':
+            value = line.strip().split(maxsplit=1)[0] if line.strip().startswith('/') else ''
+        elif command[0] == 'smbclient':
+            fields = line.split('|')
+            value = fields[1] if len(fields) >= 3 and fields[0] == 'Disk' else ''
+        else:
+            match = re.match(r'^(.+?)\s+Disk(?:\s|$)', line, re.I)
+            value = match[1].strip() if match else ''
+        if value and value.isprintable() and not value.endswith('$'):
+            shares.add(value)
+    return sorted(shares)
+
+
+def _pick(label: str, items: list[str], manual: str = '') -> str:
+    for i, item in enumerate(items, 1):
+        print(f'  {i}. {item}')
+    if manual:
+        print('  m. ' + manual)
+    while True:
+        answer = _prompt(label + ' (number, Enter to cancel)')
+        if not answer:
+            return ''
+        if manual and answer.lower() == 'm':
+            return _prompt(manual)
+        if answer.isdecimal() and len(answer) < 8 and 1 <= int(answer) <= len(items):
+            return items[int(answer) - 1]
+        print('Choose a listed number.')
+
+
+def _connect_share(protocol: str, host: str, share: str) -> Optional[Path]:
+    if not share.isprintable() or any(c in share for c in '\\,:') or '..' in share.split('/'):
+        raise sk.CliError('Invalid share or export path.')
+    if protocol == 'smb' and ('/' in share or share == '.'):
+        raise sk.CliError('Enter just the SMB share name.')
+    if protocol == 'nfs' and not share.startswith('/'):
+        raise sk.CliError('Enter an absolute NFS export path.')
+    if os.name == 'nt':
+        if protocol == 'smb':
+            root = Path(f'\\\\{host}\\{share}')
+            return root if _prompt_yes_no(f'Connect to {root} with Windows credentials?', False) else None
+        print(f'Use Client for NFS to map {host}:{share}, then enter the mapped drive.')
+        drive = _prompt('Mapped drive (e.g. Z:, blank cancels)')
+        if not drive:
+            return None
+        if not re.fullmatch('[a-zA-Z]:', drive):
+            raise sk.CliError('Expected a mapped drive letter followed by a colon.')
+        return Path(drive + '\\')
+
+    import hashlib
+    source = f'//{host}/{share}' if protocol == 'smb' else f'{host}:{share}'
+    key = hashlib.sha256(source.encode()).hexdigest()[:12]
+    root = Path.home() / 'medcat-mounts' / key
+    if root.is_symlink():
+        raise sk.CliError('Refusing a symlink mountpoint.')
+    if root.is_mount():
+        return root if _prompt_yes_no(f'Use existing mount at {root} for {source}?', False) else None
+    if sys.platform == 'darwin' and protocol == 'smb':
+        from urllib.parse import quote
+        command = ['mount_smbfs', f'//{host}/{quote(share)}', str(root)]
+    else:
+        fs = 'cifs' if protocol == 'smb' else 'nfs'
+        options = 'nosuid,nodev,noexec'
+        if fs == 'cifs':
+            import getpass
+            user = _prompt('SMB username', getpass.getuser())
+            if not re.fullmatch(r'[\w.@-]+', user):
+                raise sk.CliError('Invalid username.')
+            options += f',username={user},uid={os.getuid()},gid={os.getgid()}'
+        command = ['sudo', 'mount', '-t', fs, '-o', options, source, str(root)]
+    print(shlex.join(command))
+    if not _prompt_yes_no('Run this mount command?', False):
+        return None
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if any(root.iterdir()):
+        raise sk.CliError('Mountpoint is not empty.')
+    # Inherit the terminal for native password prompts. Never collect passwords.
+    if subprocess.run(command).returncode or not root.is_mount():
+        raise sk.CliError('Mount not verified. Check permissions and OS mount helpers; nothing bound.')
+    return root
+
+
+def _media_folders(root: Path) -> list[tuple[str, Path]]:
+    aliases = {'tv': 'shows', 'tv shows': 'shows', 'films': 'movies', 'ebooks': 'books'}
+    matches = []
+    for child in root.iterdir():
+        name = child.name.casefold()
+        kind = aliases.get(name, name)
+        if kind in DEFAULT_CONFIG['destinations'] and not child.is_symlink() and child.is_dir():
+            matches.append((kind, child))
+    return sorted(matches)
+
+
+def _mount_wizard(args) -> bool:
+    if args.host:
+        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', args.host):
+            raise sk.CliError('Enter a hostname or IPv4 address.')
+        protocol, host = args.protocol, args.host
+    else:
+        with sk.status('Looking for advertised SMB and NFS servers…'):
+            servers = [f'{proto} {host}' for proto, host in _discover_storage()]
+        if not servers:
+            print('No advertisements found. Try medcat mount setup --host HOST --protocol smb or nfs.')
+            return False
+        if args.mount_action == 'scan':
+            print(*servers, sep='\n')
+            print('Run medcat mount setup to select a server and list shares.')
+            return False
+        selected = _pick('Server to query', servers)
+        if not selected:
+            return False
+        protocol, host = selected.split()
+    shares = _share_names(protocol, host)
+    if args.mount_action == 'scan':
+        print(*shares or ['No shares listed. Try mount setup for manual entry.'], sep='\n')
+        return False
+    label = 'Enter SMB share name' if protocol == 'smb' else 'Enter NFS export path'
+    share = _pick('Share', shares, label) if shares else _prompt(label)
+    root = _connect_share(protocol, host, share) if share else None
+    if not root:
+        return False
+    root = root.resolve(strict=True)
+    matches = {str(path.relative_to(root)): kind for kind, path in _media_folders(root)}
+    relative = _pick('Delivery folder', [*matches, '.'], 'Enter a relative folder')
+    if not relative:
+        return False
+    folder = (root / relative).resolve(strict=True)
+    if not folder.is_relative_to(root) or not folder.is_dir():
+        raise sk.CliError('Select a directory within this share.')
+    media = _prompt_choice('Media type', list(DEFAULT_CONFIG['destinations']), matches.get(relative, ''))
+    if not media or not _prompt_yes_no(f'Bind {media} to {folder} and write a volume marker?', False):
+        return False
+    args.folder, args.media_type = folder, media
+    return True
+
+
+def cmd_mount(args):
+    try:
+        if args.mount_action in ('setup', 'scan', 'browse') and not _mount_wizard(args):
+            return
         folder = Path(args.folder).expanduser().resolve(strict=True)
         if not folder.is_dir():
             raise sk.CliError("Select an existing directory on the connected volume.")
         if args.mount_action == "suggest":
-            # Inspect only immediate children of the user-selected share.
-            names = DEFAULT_CONFIG["destinations"]
-            for child in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
-                kind = child.name.casefold()
-                if kind in names and not child.is_symlink() and child.is_dir():
-                    print(f"{kind}\t{child}")
+            for kind, child in _media_folders(folder):
+                print(f"{kind}\t{child}")
             return
 
         # Save only persisted values, not effective defaults or environment secrets.
@@ -3926,7 +4104,13 @@ def build_parser():
     # --- setup ---
     mounts = subparsers.add_parser("mount", help="Find network shares and bind delivery folders")
     mount_sub = mounts.add_subparsers(dest="mount_action", required=True)
-    mount_sub.add_parser("browse", help="Open the OS network browser to discover and connect shares")
+    for action, aliases, help_text in [
+        ('setup', ['browse'], 'Discover, connect and bind a share in the terminal'),
+        ('scan', [], 'List advertised servers or shares on a specified host'),
+    ]:
+        sub = mount_sub.add_parser(action, aliases=aliases, help=help_text)
+        sub.add_argument('--host', help='Query this trusted server instead of browsing mDNS')
+        sub.add_argument('--protocol', choices=['smb', 'nfs'], default='smb', help='Protocol for --host (default smb)')
     suggest = mount_sub.add_parser("suggest", help="List matching media folders on a connected share")
     suggest.add_argument("folder")
     bind = mount_sub.add_parser("bind", help="Remember a connected folder and mark it for availability checks")

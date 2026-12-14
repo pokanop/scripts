@@ -1,4 +1,4 @@
-# 📚 medcat — Media Stack Ingest Tool · v2.5.0
+# 📚 medcat — Media Stack Ingest Tool · v2.6.0
 
 **Ingest media files into your media stack with metadata enrichment.**
 
@@ -147,7 +147,11 @@ CBR archives require `7z`, `unar`, or `bsdtar` on PATH for ComicInfo.xml extract
 
 ### Network destinations
 
-Run `medcat mount browse` to open Finder, Explorer, or the Linux GIO network browser. Select a server and connect using your OS credential prompt. On headless systems, mount NFS/SMB normally and skip the browser. Medcat needs a filesystem path, not a share URL.
+Run `medcat mount setup` for the terminal wizard. Select a trusted server, choose a listed share or enter one manually, review the mount command, then choose a suggested media directory or type a relative path. Confirm before saving. Cancelling after connection leaves the share mounted.
+
+`medcat mount scan` lists local mDNS advertisements on standard SMB/NFS ports, not every device. For a server that doesn't advertise, use `medcat mount scan --host nas.local --protocol nfs` to list exports or `medcat mount setup --host nas.local` for SMB. Only select trusted servers: native clients may use your current credentials.
+
+Linux uses `smbclient`, `cifs-utils` and `nfs-common` (or equivalents); macOS uses `smbutil`, `mount_smbfs` and native NFS tools. POSIX mounts use stable paths under `~/medcat-mounts/` and may require sudo. Windows uses `net view` and UNC paths for SMB; map NFS manually with Client for NFS. NFS listing requires `showmount`; servers that disable listing need manual export entry. For an already mounted volume:
 
 ```sh
 medcat mount suggest /Volumes/Media       # list matching immediate subfolders
