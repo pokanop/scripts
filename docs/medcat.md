@@ -1,4 +1,4 @@
-# 📚 medcat — Media Stack Ingest Tool · v2.6.0
+# 📚 medcat — Media Stack Ingest Tool · v2.5.0
 
 **Ingest media files into your media stack with metadata enrichment.**
 
@@ -160,7 +160,7 @@ medcat mount bind movies /Volumes/Media/Movies
 
 You can bind any writable folder; suggestions are optional. Verify that the share is connected **before the first bind**. Binding records the path and creates a small `.medcat-volume-*` marker there. Keep it: medcat checks for it before treating the destination as local, so a disconnected share with an empty mount directory does not silently receive deliveries. Rebinding the same connected folder is safe.
 
-After reboot, reconnect at the same path. For automatic reconnection, use the OS: a mapped drive with **Reconnect at sign-in** (or a stable UNC path) on Windows, a volume login item on macOS, or an administrator-managed automount on Linux. Medcat does not store share passwords or change system mount configuration.
+If discovery finds nothing, enter the hostname directly in the wizard. After reboot, reconnect at the same path. Run `medcat mount status` to check all saved markers; an unavailable folder produces a nonzero exit. This checks marker presence, not write permissions. For automatic reconnection, use the OS: a mapped drive with **Reconnect at sign-in** (or a stable UNC path) on Windows, a volume login item on macOS, or an administrator-managed automount on Linux. Medcat does not store share passwords or change system mount configuration.
 
 ### Interactive Setup
 

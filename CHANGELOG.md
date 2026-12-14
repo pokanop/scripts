@@ -706,7 +706,7 @@ Newest entries on top, within each tool.
 
 ## medcat
 
-### 2.6.0 — 2026-12-14
+### Unreleased
 
 - Discover advertised SMB/NFS servers, choose shares and bind guarded delivery folders from the terminal.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-medcat — Media Stack Ingest Tool  v2.6.0
+medcat — Media Stack Ingest Tool  v2.5.0
 Ingest media files into your media stack with metadata enrichment.
 
 Supported types: books (EPUB/PDF), comics (CBZ/CBR), audiobooks (M4B/MP3),
@@ -97,7 +97,7 @@ from rich.table import Table
 
 from rich.text import Text
 
-__version__ = "2.6.0"
+__version__ = "2.5.0"
 
 import scripteer as sk
 
@@ -253,9 +253,13 @@ def load_config():
 def save_config(config):
     """Persist config to disk (strips version for clean diff)."""
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_FILE, "w") as f:
-        json.dump(config, f, indent=2)
-        f.write("\n")
+    with tempfile.NamedTemporaryFile(mode='w', dir=CONFIG_DIR, delete=False) as f:
+        pending = Path(f.name)
+    try:
+        pending.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
+        pending.replace(CONFIG_FILE)
+    finally:
+        pending.unlink(missing_ok=True)
 
 
 def get_transport_config(config: dict) -> dict:
@@ -3987,25 +3991,38 @@ def _media_folders(root: Path) -> list[tuple[str, Path]]:
 
 
 def _mount_wizard(args) -> bool:
-    if args.host:
-        if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', args.host):
-            raise sk.CliError('Enter a hostname or IPv4 address.')
-        protocol, host = args.protocol, args.host
-    else:
-        with sk.status('Looking for advertised SMB and NFS servers…'):
-            servers = [f'{proto} {host}' for proto, host in _discover_storage()]
-        if not servers:
-            print('No advertisements found. Try medcat mount setup --host HOST --protocol smb or nfs.')
-            return False
+    protocol, host = args.protocol, args.host
+    if not host:
+        try:
+            with sk.status('Looking for advertised SMB and NFS servers…'):
+                servers = [f'{proto} {address}' for proto, address in _discover_storage()]
+        except (OSError, sk.CliError) as exc:
+            if args.mount_action == 'scan':
+                raise
+            print(f'Discovery unavailable: {exc}')
+            servers = []
         if args.mount_action == 'scan':
-            print(*servers, sep='\n')
-            print('Run medcat mount setup to select a server and list shares.')
+            print(*servers or ['No advertisements found.'], sep='\n')
+            print('Run medcat mount setup to select or enter a server.')
             return False
-        selected = _pick('Server to query', servers)
+        print('Choose only a trusted server. Your OS may send your current credentials.')
+        manual = 'Enter hostname or IPv4 address'
+        if servers:
+            selected = _pick('Server to query', servers, manual)
+        else:
+            print('No servers discovered. You can still connect directly.')
+            selected = _prompt(manual + ' (Enter to cancel)')
         if not selected:
             return False
-        protocol, host = selected.split()
-    shares = _share_names(protocol, host)
+        if selected in servers:
+            protocol, host = selected.split()
+        else:
+            host = selected
+            protocol = _prompt_choice('File sharing protocol', ['smb', 'nfs'], protocol)
+    if not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9.-]*', host):
+        raise sk.CliError('Enter a hostname or IPv4 address.')
+    with sk.status(f'Listing {protocol.upper()} shares on {host}…'):
+        shares = _share_names(protocol, host)
     if args.mount_action == 'scan':
         print(*shares or ['No shares listed. Try mount setup for manual entry.'], sep='\n')
         return False
@@ -4016,14 +4033,27 @@ def _mount_wizard(args) -> bool:
         return False
     root = root.resolve(strict=True)
     matches = {str(path.relative_to(root)): kind for kind, path in _media_folders(root)}
-    relative = _pick('Delivery folder', [*matches, '.'], 'Enter a relative folder')
-    if not relative:
-        return False
-    folder = (root / relative).resolve(strict=True)
-    if not folder.is_relative_to(root) or not folder.is_dir():
-        raise sk.CliError('Select a directory within this share.')
+    print(f'Connected: {root}  (. means the share itself)')
+    while True:
+        relative = _pick('Delivery folder', [*matches, '.'], 'Enter a relative folder')
+        if not relative:
+            return False
+        path = Path(relative)
+        if not path.anchor and '..' not in path.parts:
+            try:
+                folder = (root / path).resolve(strict=True)
+                if folder.is_relative_to(root) and folder.is_dir():
+                    break
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                pass
+        print('Choose an accessible folder inside this share, for example Media/Movies.')
     media = _prompt_choice('Media type', list(DEFAULT_CONFIG['destinations']), matches.get(relative, ''))
-    if not media or not _prompt_yes_no(f'Bind {media} to {folder} and write a volume marker?', False):
+    if not media:
+        return False
+    previous = load_config()['destinations'][media].get('path')
+    if previous and previous != str(folder):
+        print(f'This replaces the current {media} destination: {previous}')
+    if not _prompt_yes_no(f'Bind {media} to {folder} and write a volume marker?', False):
         return False
     args.folder, args.media_type = folder, media
     return True
@@ -4031,6 +4061,21 @@ def _mount_wizard(args) -> bool:
 
 def cmd_mount(args):
     try:
+        if args.mount_action == 'status':
+            bound = {k: d for k, d in load_config()['destinations'].items() if d.get('mount_marker')}
+            if not bound:
+                print('No bound folders. Run medcat mount setup.')
+            missing = False
+            for kind, dest in bound.items():
+                try:
+                    available = destination_root_is_local(dest)
+                except (sk.CliError, OSError):
+                    available = False
+                missing |= not available
+                print(f"{kind}: {'connected' if available else 'unavailable'} — {dest.get('path', '')}")
+            if missing:
+                raise sk.CliError('Reconnect unavailable shares at their saved paths, then retry.')
+            return
         if args.mount_action in ('setup', 'scan', 'browse') and not _mount_wizard(args):
             return
         folder = Path(args.folder).expanduser().resolve(strict=True)
@@ -4051,8 +4096,13 @@ def cmd_mount(args):
             with tempfile.NamedTemporaryFile(prefix=".medcat-volume-", dir=folder, delete=False) as stamp:
                 marker = Path(stamp.name).name
             dest.update(path=str(folder), mount_marker=marker)
-            save_config(config)
+            try:
+                save_config(config)
+            except BaseException:
+                Path(stamp.name).unlink(missing_ok=True)
+                raise
         print(f"{args.media_type}: {folder}")
+        print('Check this binding after reconnecting with: medcat mount status')
     except (ValueError, OSError) as exc:
         raise sk.CliError(f"Could not {args.mount_action} network destination: {exc}") from exc
 
@@ -4111,6 +4161,7 @@ def build_parser():
         sub = mount_sub.add_parser(action, aliases=aliases, help=help_text)
         sub.add_argument('--host', help='Query this trusted server instead of browsing mDNS')
         sub.add_argument('--protocol', choices=['smb', 'nfs'], default='smb', help='Protocol for --host (default smb)')
+    mount_sub.add_parser('status', help='Check saved volume markers before delivery')
     suggest = mount_sub.add_parser("suggest", help="List matching media folders on a connected share")
     suggest.add_argument("folder")
     bind = mount_sub.add_parser("bind", help="Remember a connected folder and mark it for availability checks")
