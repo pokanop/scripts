@@ -4,7 +4,7 @@ medcat — Media Stack Ingest Tool  v2.6.0
 Ingest media files into your media stack with metadata enrichment.
 
 Supported types: books (EPUB/PDF), comics (CBZ/CBR), audiobooks (M4B/MP3),
-movies (MKV/MP4), shows (MKV/MP4), music (FLAC/MP3), documentaries (MKV/MP4), games (console ROMs).
+movies (MKV/MP4), shows (MKV/MP4), music (FLAC/MP3), documentaries (MKV/MP4), games (PC, console, mobile, archives and folders).
 
 Architecture:
     Handler adapters (BookHandler, ComicHandler, MovieHandler, etc.)
@@ -87,7 +87,7 @@ import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 from rich.markup import escape
@@ -131,7 +131,7 @@ KNOWN_SERVICES = {
 
 # Prowlarr category IDs (Newznab standard) for filtering search results
 PROWLARR_CATEGORIES = {
-    "games":        [1000],           # Console
+    "games":        [1000, 4050, 4060, 4070, 4080],  # Console, PC Games, mobile
     "books":        [7000, 7020],     # Books → eBooks
     "audiobooks":   [3030],           # Audio → Audiobooks
     "comics":       [7030],           # Books → Comics
@@ -175,7 +175,7 @@ DEFAULT_CONFIG = {
         "games": {
             "path": "",
             "structure": "{Platform}",
-            "rename": "{Title}.{ext}",
+            "rename": "{Filename}",
             "scan": "",
             "scan_library_id": None,
         },
@@ -1313,8 +1313,32 @@ GAME_PLATFORMS = {
     ".nes": "NES", ".sfc": "SNES", ".smc": "SNES",
     ".gb": "Game Boy", ".gbc": "Game Boy Color", ".gba": "Game Boy Advance",
     ".n64": "Nintendo 64", ".z64": "Nintendo 64", ".v64": "Nintendo 64",
-    ".nds": "Nintendo DS", ".gen": "Genesis",
+    ".nds": "Nintendo DS", ".gen": "Genesis", ".3dsx": "Nintendo 3DS",
+    ".nsp": "Switch", ".xci": "Switch", ".nsz": "Switch", ".xcz": "Switch",
+    ".wbfs": "Wii", ".rvz": "GameCube-Wii", ".gcm": "GameCube",
+    ".wua": "Wii U", ".vpk": "PS Vita", ".pbp": "PlayStation",
+    ".xex": "Xbox 360", ".xbe": "Xbox", ".sms": "Master System",
+    ".a26": "Atari 2600", ".pce": "PC Engine", ".gdi": "Dreamcast",
 }
+# Generic formats belong in an explicit games selection, not global detection.
+GAME_PACKAGES = {
+    "Windows": ".exe .msi .msix .appx .msixbundle .msu .cab",
+    "Linux": ".sh .run .appimage .deb .rpm .flatpak .flatpakref",
+    "macOS": ".dmg .mpkg", "Android": ".apk .apks .xapk .aab .obb", "iOS": ".ipa",
+    "Nintendo 3DS": ".3ds .cia", "PC": ".gog .acf .vdf .dosz",
+    "Other": (".zip .rar .7z .tar .gz .bz2 .xz .zst .tgz .tbz2 .txz .lzma .lz4 .zipx "
+              ".iso .img .bin .cue .chd .mds .mdf .ccd .sub .nrg .cso .cdi .dmgpart .isz "
+              ".rom .pkg .jar .jad .wad .patch .ips .bps .xdelta .pak .pck .love .swf .m3u"),
+}
+GAME_PACKAGE_PLATFORMS = {ext: platform for platform, formats in GAME_PACKAGES.items()
+                          for ext in formats.split()}
+
+
+def game_platform(path: Path) -> str:
+    ext = path.suffix.lower()
+    return GAME_PLATFORMS.get(ext) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
+
+
 BOOK_EXTENSIONS = {".epub", ".pdf"}
 COMIC_EXTENSIONS = {".cbz", ".cbr"}
 AUDIOBOOK_EXTENSIONS = {".m4b", ".aa", ".aax"}
@@ -1367,7 +1391,8 @@ def file_matches_media_type(filepath: str, media_type: str) -> bool:
     ext = Path(filepath).suffix.lower()
 
     if media_type == "games":
-        return ext in GAME_PLATFORMS
+        return (ext in GAME_PLATFORMS or ext in GAME_PACKAGE_PLATFORMS
+                or bool(re.fullmatch(r"\.(?:\d{3,}|[rz]\d{2,})", ext)))
     if media_type == "books":
         return ext in BOOK_EXTENSIONS
     if media_type == "comics":
@@ -1408,7 +1433,11 @@ def detect_media_type(filepath: str) -> str:
 def find_media_files(path: str, media_type: Optional[str] = None) -> list:
     """Recursively find media files of given type."""
     p = Path(path)
+    if media_type == "games" and p.is_symlink():
+        return []
     if p.is_file():
+        if media_type == "games":  # Explicit file: allow any package, even without a suffix.
+            return [str(p)]
         if media_type:
             return [str(p)] if file_matches_media_type(str(p), media_type) else []
         return [str(p)] if p.suffix.lower() not in SKIP_EXTENSIONS else []
@@ -1421,7 +1450,10 @@ def find_media_files(path: str, media_type: Optional[str] = None) -> list:
         for fname in filenames:
             filepath = str(Path(root) / fname)
             ext = Path(fname).suffix.lower()
-            if ext in SKIP_EXTENSIONS:
+            if media_type == "games":
+                if Path(filepath).is_symlink() or not Path(filepath).is_file():
+                    continue
+            elif ext in SKIP_EXTENSIONS:
                 continue
             if media_type and not file_matches_media_type(filepath, media_type):
                 continue
@@ -1533,8 +1565,17 @@ class GameHandler(MediaHandler):
 
     def extract_metadata(self, filepath: str) -> dict:
         metadata = extract_filename_metadata(filepath, self.media_type)
-        metadata["Platform"] = GAME_PLATFORMS.get(Path(filepath).suffix.lower(), "Unknown Platform")
+        path = Path(filepath)
+        metadata["Platform"] = game_platform(path)
+        metadata["Filename"] = path.name
         return metadata
+
+    def build_destination(self, metadata: dict, dest_config: dict) -> Path:
+        # Preserve case and punctuation for split archives and referenced tracks.
+        if dest_config["rename"] == "{Filename}":
+            folder = format_structure(dest_config["structure"], metadata)
+            return Path(dest_config["path"]) / folder / metadata["Filename"]
+        return super().build_destination(metadata, dest_config)
 
 
 class MovieHandler(MediaHandler):
@@ -1862,6 +1903,7 @@ def process_file(
     no_prompt: bool = False,
     scan: bool = False,
     yes: bool = False,
+    platform: Optional[str] = None,
 ) -> dict:
     """Process a single media file: extract, enrich, move, scan."""
     handler = get_handler(media_type)
@@ -1874,6 +1916,9 @@ def process_file(
 
     # Step 1: Extract metadata
     metadata = handler.extract_metadata(filepath)
+
+    if media_type == "games" and platform:
+        metadata["Platform"] = safe_filename(platform) or "Other"
 
     # Step 2: Enrich (unless disabled)
     if not no_enrich:
@@ -1920,6 +1965,16 @@ def process_file(
 
         # Copy to destination
         try:
+            if media_type == "games":
+                if not dest_file.resolve().is_relative_to(Path(dest_config["path"]).resolve()):
+                    raise ValueError("Game destination outside configured library")
+                if dest_file.exists() or dest_file.is_symlink():
+                    raise FileExistsError(f"Game already exists: {dest_file}")
+                if not destination_root_is_local(dest_config) and _get_transport_host(dest_config, config):
+                    ssh, _ = _transport_ssh_scp_bases(config)
+                    target = shlex.quote(str(dest_file))
+                    _run_transport(ssh + [f"root@{_get_transport_host(dest_config, config)}",
+                                          f"test ! -e {target} && test ! -L {target}"], "Checking game destination")
             copy_to_destination(Path(filepath), dest_file, dest_config, config)
             host = _get_transport_host(dest_config, config)
             if destination_root_is_local(dest_config):
@@ -1977,7 +2032,7 @@ def render_file_result(result: dict):
              "games": "🎮", "shows": "📺", "music": "🎵", "documentaries": "🎥"}
     icon = icons.get(media_type, "📄")
 
-    console.print(f"\n{icon} [bold]{meta.get('Title', 'Unknown')}[/]")
+    console.print(f"\n{icon} [bold]{escape(meta.get('Title') or 'Unknown')}[/]")
 
     # Author/Artist line
     author_line = ""
@@ -1990,6 +2045,8 @@ def render_file_result(result: dict):
 
     # Extra metadata
     extras = []
+    if meta.get("Platform"):
+        extras.append(f"Platform: {escape(meta['Platform'])}")
     if meta.get("Series"):
         extras.append(f"Series: [green]{meta['Series']}[/]")
     if meta.get("Issue"):
@@ -2038,6 +2095,53 @@ def render_file_result(result: dict):
 # ---------------------------------------------------------------------------
 
 
+def ingest_game_bundle(root: Path, config: dict, *, platform=None, title=None,
+                       dry_run=False, yes=False, scan=False) -> bool:
+    """Copy a release as a unit, retaining the source (including for seeding)."""
+    dest = config["destinations"]["games"]
+    if root.is_symlink() or not root.is_dir() or not dest.get("path"):
+        console.print("[red]Choose a game directory and configure destinations.games.path.[/]")
+        return False
+    root = root.resolve()
+    members = sorted(root.rglob("*"))
+    if any(p.is_symlink() or not (p.is_dir() or p.is_file()) for p in members):
+        console.print("[red]Cannot bundle links or special files.[/]")
+        return False
+    files = [p for p in members if p.is_file()]
+    if not files:
+        console.print("[yellow]Empty game folder.[/]")
+        return False
+    platforms = {game_platform(p) for p in files} - {"Other"}
+    name = safe_filename(title or root.name) or "Game"
+    metadata = {"Title": name, "Platform": safe_filename(platform or "") or (platforms.pop() if len(platforms) == 1 else "Other")}
+    folder = Path(dest["path"]) / format_structure(dest["structure"], metadata)
+    if "{Title}" not in dest["structure"]:
+        folder /= name
+    console.print(Text(f"{len(files)} game files → {folder}"))
+    if (folder.resolve().is_relative_to(root) or folder.exists() or folder.is_symlink()
+            or not folder.resolve().is_relative_to(Path(dest["path"]).resolve())):
+        console.print("[red]Choose a new destination outside the source directory.[/]")
+        return False
+    if dry_run or (not yes and not _prompt_yes_no("Copy game folder?", default=False)):
+        return False
+    try:
+        if destination_root_is_local(dest):
+            folder.mkdir(parents=True, exist_ok=False)
+        else:
+            ensure_destination_dir(str(folder.parent), dest, config)
+            ssh, _ = _transport_ssh_scp_bases(config)
+            _run_transport(ssh + [f"root@{_get_transport_host(dest, config)}", f"mkdir -- {shlex.quote(str(folder))}"],
+                           "Creating new game folder")
+        for p in files:
+            copy_to_destination(p, folder / p.relative_to(root), dest, config)
+    except (OSError, RuntimeError) as exc:
+        console.print(Text(f"Incomplete copy: {exc}. Source retained.", style="red"))
+        return False
+    if scan:
+        trigger_scan("games", config)
+    return True
+
+
 def cmd_ingest(args):
     """Handle 'ingest' command."""
     config = load_config()
@@ -2048,6 +2152,13 @@ def cmd_ingest(args):
 
     # Validate dest type
     media_type = args.dest
+    if getattr(args, "bundle", False):
+        if media_type not in (None, "games"):
+            raise sk.CliError("--bundle requires games")
+        for path in args.paths:
+            ingest_game_bundle(Path(path), config, platform=args.platform, dry_run=args.dry_run,
+                               yes=args.yes, scan=args.scan)
+        return
     if not media_type:
         # Detect from first file
         files = find_media_files(args.paths[0])
@@ -2072,7 +2183,10 @@ def cmd_ingest(args):
     # Collect all files
     all_files = []
     for path in args.paths:
-        all_files.extend(find_media_files(path, media_type))
+        matches = find_media_files(path, media_type)
+        if media_type == "games" and not args.dest:
+            matches = [f for f in matches if detect_media_type(f) == "games"]
+        all_files.extend(matches)
 
     if not all_files:
         console.print("[yellow]No matching media files found.[/]")
@@ -2100,6 +2214,8 @@ def cmd_ingest(args):
         "scan": args.scan,
         "yes": args.yes,
     }
+    if media_type == "games" and getattr(args, "platform", None):
+        process_kwargs["platform"] = args.platform
     interactive = not args.yes and not args.dry_run
 
     if interactive:
@@ -2145,7 +2261,7 @@ def cmd_ingest(args):
         for r in errors:
             console.print(f"  [red]✗[/] {r['file']}: {r.get('error', 'unknown')}")
 
-    if not args.dry_run and ok and not args.scan:
+    if not args.dry_run and ok and not args.scan and media_type != "games":
         console.print("\n[dim]💡 Run [bold]medcat scan --service kavita[/] (or another service) to refresh the library after ingestion.[/]")
 
 
@@ -2155,14 +2271,14 @@ def cmd_identify(args):
 
     files = []
     for path in args.paths:
-        files.extend(find_media_files(path))
+        files.extend(find_media_files(path, getattr(args, "type", None)))
 
     if not files:
         console.print("[yellow]No files found.[/]")
         return
 
     for filepath in files:
-        media_type = detect_media_type(filepath)
+        media_type = getattr(args, "type", None) or detect_media_type(filepath)
         handler = get_handler(media_type)
         if not handler:
             console.print(f"[dim]{filepath}[/] → [yellow]unknown type[/]")
@@ -2625,6 +2741,29 @@ def _archive_download(result: SearchResult, dest_dir: str = None) -> bool:
 
     dest = dest_dir or tempfile.mkdtemp(prefix="medcat_ia_")
 
+    if result.media_type == "games":
+        # Always fetch original members together, independent of ia availability.
+        try:
+            metadata = result.raw or {}
+            if "files" not in metadata:
+                metadata = requests.get(f"https://archive.org/metadata/{quote(identifier, safe='')}", timeout=15).json()
+            names = [f["name"] for f in metadata.get("files", []) if f.get("source", "original") == "original"]
+            for name in names:
+                if not name or re.search(r"[\\:\x00-\x1f]", name) or any(part in ("", ".", "..") for part in name.split("/")):
+                    raise ValueError("Unsafe archive member path")
+                target = Path(dest) / name
+                if target.exists() or not target.resolve().is_relative_to(Path(dest).resolve()):
+                    raise ValueError("Invalid or duplicate archive destination")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                member = SearchResult(title=target.name, source="direct",
+                                      download_url=f"https://archive.org/download/{quote(identifier, safe='')}/{quote(name)}")
+                if not _download_direct_url(member, str(target.parent)):
+                    return False
+            return bool(names)
+        except (ValueError, OSError, KeyError, requests.RequestException) as exc:
+            console.print(Text(f"Game download failed: {exc}", style="red"))
+            return False
+
     # Try 'ia' CLI first (handles large multi-file items well)
     ia_cli = shutil.which("ia")
     if ia_cli:
@@ -2659,7 +2798,6 @@ def _archive_download(result: SearchResult, dest_dir: str = None) -> bool:
 
         # Pick the best file based on media type preferences
         preferred_exts = {
-            "games": list(GAME_PLATFORMS),
             "books": [".epub", ".pdf"],
             "audiobooks": [".mp3", ".m4b", ".ogg"],
             "music": [".flac", ".mp3", ".ogg"],
@@ -2677,7 +2815,7 @@ def _archive_download(result: SearchResult, dest_dir: str = None) -> bool:
             if target_file:
                 break
 
-        if not target_file and files and result.media_type != "games":
+        if not target_file and files:
             # Fall back to first non-metadata file
             for f in files:
                 if f.get("source") != "metadata" and not f["name"].startswith("_"):
@@ -3113,6 +3251,8 @@ def _looks_like_url(s: str) -> bool:
 def _classify_url(url: str) -> str:
     """Classify a URL into: youtube, archive, magnet, torrent, direct, unknown."""
     url = url.strip()
+    if re.match(r"https?://archive\.org/download/[^/]+/.+", url.split("?")[0], re.I):
+        return "torrent" if urlparse(url).path.lower().endswith(".torrent") else "direct"
     for pattern, source in URL_PATTERNS:
         if re.search(pattern, url, re.IGNORECASE):
             return source
@@ -3242,10 +3382,10 @@ def _probe_direct_url(url: str) -> Optional[SearchResult]:
         if cd_match:
             filename = cd_match.group(1).strip()
         if not filename:
-            filename = Path(urlparse(url).path).name or None
+            filename = unquote(Path(urlparse(url).path).name) or None
 
         # Derive media type
-        media_type = _guess_media_type_from_url(url, content_type)
+        media_type = _guess_media_type_from_url(filename or url, content_type) or _guess_media_type_from_url(url)
 
         return SearchResult(
             title=filename or url.rstrip("/").split("/")[-1] or "Unknown",
@@ -3273,7 +3413,9 @@ def _download_direct_url(result: SearchResult, dest_dir: str) -> bool:
     if not output_name or output_name == "Unknown":
         output_name = Path(urlparse(url).path).name or "download"
     # Sanitise
-    output_name = re.sub(r'[<>:"/\\|?*]', '_', output_name)
+    output_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', output_name)
+    if output_name in (".", ".."):
+        return False
     out_path = os.path.join(dest_dir, output_name)
 
     # Prefer wget for resume support, fall back to requests
@@ -3406,6 +3548,31 @@ def _download_torrent_file(url: str, config: dict) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def download_game(result: SearchResult, config: dict, *, no_ingest=False, scan=False, dry_run=False):
+    """Stage only this download before routing through normal game ingestion."""
+    result.media_type = "games"
+    if dry_run:
+        console.print("Would stage the game download" + (" only" if no_ingest else " for ingestion"))
+        return
+    stage = Path(tempfile.mkdtemp(prefix="medcat_game_"))
+    download = _archive_download if result.source == "archive" else _download_direct_url
+    if not download(result, str(stage)):
+        console.print(Text(f"Download failed; staging directory: {stage}", style="red"))
+        return
+    if no_ingest or not config.get("destinations", {}).get("games", {}).get("path"):
+        console.print(Text(f"Game downloaded to {stage}"))
+        return
+    members = list(stage.iterdir())
+    if len(members) == 1 and members[0].is_file():
+        ok = process_file(str(members[0]), "games", config, yes=True, no_prompt=True, scan=scan)["status"] == "ok"
+    else:
+        ok = ingest_game_bundle(stage, config, title=result.title, yes=True, scan=scan)
+    if ok:
+        shutil.rmtree(stage)
+    else:
+        console.print(Text(f"Game retained at {stage}"))
+
+
 def cmd_grab(args):
     """Handle 'grab' command — download from any URL with auto-routing."""
     config = load_config()
@@ -3508,6 +3675,8 @@ def cmd_grab(args):
             ).json()
             title = meta.get("metadata", {}).get("title", identifier)
             creator = meta.get("metadata", {}).get("creator", "")
+            if isinstance(creator, list):
+                creator = "; ".join(creator)
             result = SearchResult(
                 title=title,
                 source="archive",
@@ -3535,6 +3704,8 @@ def cmd_grab(args):
         if info_only:
             return
 
+        if media_type == "games":
+            return download_game(result, config, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
         dest_dir = None
         mt = media_type
         if mt and not no_ingest:
@@ -3590,6 +3761,8 @@ def cmd_grab(args):
         if info_only:
             return
 
+        if media_type == "games":
+            return download_game(result, config, no_ingest=no_ingest, scan=scan, dry_run=dry_run)
         # Determine destination
         dest_dir = None
         mt = media_type
@@ -3613,6 +3786,11 @@ def cmd_grab(args):
         # Rename to media-type-appropriate name if we know the type
         if mt and ok:
             _auto_rename_downloaded(dest_dir, mt, result)
+
+    if url_source in ("torrent", "magnet"):
+        if media_type == "games":
+            console.print("When complete: medcat ingest --bundle <game-folder>")
+        return
 
     # ── Post-download ingest and scan ──
     mt = media_type
@@ -3830,6 +4008,9 @@ def cmd_search(args):
             # Determine download destination
             dest_dir = None
             mt = r.media_type or media_type
+            if mt == "games" and r.source == "archive":
+                download_game(r, config, no_ingest=args.no_ingest)
+                continue
             if mt and not getattr(args, "no_ingest", False):
                 dest_config = config.get("destinations", {}).get(mt, {})
                 dest_path = dest_config.get("path", "")
@@ -3854,7 +4035,10 @@ def cmd_search(args):
                     # and the *arr services (Sonarr/Radarr/Readarr) typically
                     # auto-import from there. No manual ingest needed.
                     console.print("[green]  ✓ Sent to download client via Prowlarr[/]")
-                    console.print("[dim]  The download client will handle the file. No manual ingest needed — your *arr services auto-import.[/]")
+                    if mt == "games":
+                        console.print("When complete: medcat ingest --bundle <game-folder>")
+                    else:
+                        console.print("[dim]  The download client will handle the file. No manual ingest needed — your *arr services auto-import.[/]")
                 elif r.source in ("youtube", "archive") and dest_dir and not getattr(args, "no_ingest", False):
                     # Direct local download — file lands in dest_dir
                     console.print(f"[green]  ✓ Downloaded to {escape(dest_dir)}[/]")
@@ -4218,8 +4402,12 @@ def build_parser():
     ingest.add_argument("--scan", "-s", action="store_true", help="Trigger library scan after ingestion")
     ingest.add_argument("--yes", "-y", action="store_true", help="Auto-confirm all actions (no prompts)")
 
+    ingest.add_argument("--bundle", action="store_true", help="Copy each game directory intact, including all companion files")
+    ingest.add_argument("--platform", help="Override the games platform (e.g. DOS, Windows, PS2)")
+
     # --- identify ---
     identify = subparsers.add_parser("identify", help="Show file metadata without moving anything")
+    identify.add_argument("--type", "-t", choices=["games"], help="Identify ambiguous game packages")
     identify.add_argument("paths", nargs="+", help="Files or directories to inspect")
     identify.add_argument("--no-enrich", action="store_true", help="Skip API enrichment")
 

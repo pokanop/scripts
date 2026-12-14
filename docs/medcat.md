@@ -2,7 +2,24 @@
 
 **Ingest media files into your media stack with metadata enrichment.**
 
-For a console ROM library, set the `games` destination with `medcat setup --section destinations`, then preview with `medcat ingest --dest games --dry-run ./roms`. The default layout is `{Platform}/{Title}.{ext}`: `Orbit (USA).gba` becomes `Game Boy Advance/Orbit (USA).gba`. The platform comes from the extension; the title keeps region and revision tags. Generic archives, disc images and installers are not identified as games.
+## Game libraries
+
+Configure `games` with `medcat setup --section destinations`.
+
+```sh
+medcat identify --type games Orbit.zip
+medcat ingest --dest games --platform DOS Orbit.zip
+medcat ingest --dest games --dry-run ./standalone-packages
+medcat ingest --bundle --platform Windows ./Orbit
+medcat grab --type games https://example.org/Orbit.AppImage
+medcat search "homebrew" --type games --list-only
+```
+
+- **Standalone packages:** `--dest games` accepts any explicitly named regular file, even without an extension. Directory scans select known game formats, archives, images, installers and split volumes. Ordinary ingest moves files after verification. Use it only for independent files. The default `{Platform}/{Filename}` preserves case and region tags. Override `Other` with `--platform` when the format doesn't identify a system.
+- **One release per folder:** `--bundle` copies all regular files under `{Platform}/<folder name>/`, keeping nested paths and the original download for seeding. Use it for BIN/CUE sets, split archives, installers with data files, and unpacked games. It rejects links, special files and existing target folders. Preview with `--dry-run`.
+- **Downloads:** Direct URLs use the game destination. Internet Archive item links fetch **all original files**, potentially large; use a specific `/download/<id>/<file>` URL for just one. Use `--no-ingest` to keep the staged download instead. Prowlarr, magnets and torrents hand off to the client; import the completed folder with `--bundle`.
+
+Medcat doesn't run installers, mount images or unpack archives. Without an explicit game selection, only distinctive game extensions trigger game detection, so unrelated ZIPs and installers stay out of mixed libraries.
 
 `medcat` · Python 3 · `rich` · `ebooklib` · `pymupdf` · `musicbrainzngs` · `requests` · optional: `yt-dlp`, `ia`
 
@@ -119,7 +136,7 @@ Override auto-detection with `--dest <type>` or `--type <type>`.
 | `books` | .epub, .pdf | Kavita |
 | `comics` | .cbz, .cbr | Kavita |
 | `audiobooks` | .m4b, .aa, .aax, .mp3* | Audiobookshelf |
-| `games` | .nes, .sfc, .smc, .gb, .gbc, .gba, .n64, .z64, .v64, .nds, .gen | File library (no scan required) |
+| `games` | PC, console and mobile packages, ROMs, archives, disc images, installers, complete folders | File library (no scan required) |
 | `movies` | .mkv, .mp4, .avi | Radarr |
 | `shows` | .mkv, .mp4 | Sonarr |
 | `music` | .flac, .mp3, .opus | Lidarr |
@@ -333,7 +350,7 @@ When searching with `--type`, medcat automatically maps media types to Prowlarr/
 | `books` | 7000 (Books), 7020 (eBooks) |
 | `audiobooks` | 3030 (Audiobooks) |
 | `comics` / `manga` | 7030 (Comics) |
-| `games` | 1000 (Console) |
+| `games` | 1000 (Console), 4050 (PC Games), 4060–4080 (mobile categories) |
 | `movies` | 2000–2080 (Movies) |
 | `shows` | 5000–5080 (TV) |
 | `music` | 3000–3050 (Audio) |
