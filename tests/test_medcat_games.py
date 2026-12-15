@@ -49,6 +49,8 @@ def test_game_packages(games, name, platform):
     ('Nintendo - Super Nintendo Entertainment System/Orbit.zip', 'SNES'),
     ('Sega - Mega Drive - Genesis/Orbit.zip', 'Genesis'),
     ('Sony - PlayStation 2/Orbit.iso', 'PlayStation 2'),
+    ('Sony - PlayStation Portable/Orbit.iso', 'PSP'),
+    ('Sony - PlayStation Vita/Orbit.zip', 'PS Vita'),
     ('NEC - PC Engine - TurboGrafx 16/Orbit.zip', 'PC Engine'),
 ])
 def test_game_platform_hints(games, name, expected):
@@ -105,6 +107,18 @@ def test_bundle_preserves_layout_and_source(games, tmp_path):
     for name in names:
         assert (root / name).read_text() == (dest / name).read_text() == name
     assert not games.ingest_game_bundle(root, games.load_config(), yes=True)
+
+
+@pytest.mark.parametrize('release,expected', [
+    ('Sony - PlayStation Portable/Orbit', 'PSP'),
+    ('Downloads/Orbit [PS2]', 'PlayStation 2'),
+])
+def test_bundle_uses_release_hints(games, tmp_path, release, expected):
+    root = tmp_path / release
+    (root / 'Disc 1').mkdir(parents=True)
+    (root / 'Disc 1' / 'track.iso').touch()
+    assert games.ingest_game_bundle(root, games.load_config(), yes=True)
+    assert (tmp_path / 'library' / expected / root.name / 'Disc 1' / 'track.iso').exists()
 
 
 def test_bundle_retry_and_exit_status(games, tmp_path, monkeypatch):

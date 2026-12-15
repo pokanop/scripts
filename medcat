@@ -1359,6 +1359,7 @@ GAME_LABELS.update({
     "turbografx 16": "PC Engine", "pc engine - turbografx 16": "PC Engine",
     "ps1": "PlayStation", "psx": "PlayStation", "ps2": "PlayStation 2",
     "ps3": "PlayStation 3", "ps4": "PlayStation 4", "ps5": "PlayStation 5",
+    "playstation portable": "PSP", "playstation vita": "PS Vita",
     "psvita": "PS Vita", "xbox 360": "Xbox 360", "xbox one": "Xbox One",
     "xbox series": "Xbox Series", "saturn": "Saturn", "gamecube": "GameCube",
     "mame": "Arcade", "msx": "MSX", "c64": "Commodore 64", "3do": "3DO",
@@ -1379,15 +1380,18 @@ def game_label(value: str) -> Optional[str]:
     return GAME_LABELS.get(label)
 
 
-def game_platform(path: Path) -> str:
-    ext = path.suffix.lower()
-    if ext in GAME_PLATFORMS:
-        return GAME_PLATFORMS[ext]
-    for tag in re.findall(r"\[([^\]]+)\]|\(([^)]+)\)", path.stem):
+def game_tag(name: str) -> Optional[str]:
+    for tag in re.findall(r"\[([^\]]+)\]|\(([^)]+)\)", name):
         label = game_label(tag[0] or tag[1])
         if label:
             return label
-    return game_label(path.parent.name) or GAME_PACKAGE_PLATFORMS.get(ext, "Other")
+    return None
+
+
+def game_platform(path: Path) -> str:
+    ext = path.suffix.lower()
+    return (GAME_PLATFORMS.get(ext) or game_tag(path.stem) or game_label(path.parent.name)
+            or GAME_PACKAGE_PLATFORMS.get(ext, "Other"))
 
 
 def game_override(args) -> Optional[str]:
@@ -2176,11 +2180,15 @@ def ingest_game_bundle(root: Path, config: dict, *, platform=None, title=None,
         return False
     platforms = {game_platform(p) for p in files} - {"Other"}
     name = safe_filename(title or root.name) or "Game"
-    metadata = {"Title": name, "Platform": safe_filename(platform or "") or (platforms.pop() if len(platforms) == 1 else "Other")}
+    inferred = platforms.pop() if len(platforms) == 1 else "Other"
+    label = safe_filename(platform or "") or game_tag(name) or game_label(root.parent.name) or inferred
+    metadata = {"Title": name, "Platform": label}
     folder = Path(dest["path"]) / format_structure(dest["structure"], metadata)
     if "{Title}" not in dest["structure"]:
         folder /= name
     console.print(Text(f"{len(files)} game files → {folder}"))
+    if label == "Other" and not platform:
+        console.print("[dim]Platform unknown. Use --platform NAME to choose a folder.[/]")
     if folder.resolve().is_relative_to(root):
         console.print("[red]Destination is inside the source directory.[/]")
         return False
